@@ -1,0 +1,48 @@
+name: Text associations trial
+on:
+  push:
+    branches: [trial/735-text-associations]
+
+permissions:
+  contents: read
+
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Restore
+        run: dotnet restore Text-Grab/Text-Grab.csproj
+      - name: Build
+        id: build
+        run: |
+          dotnet build Text-Grab/Text-Grab.csproj -p:EnableMsixTooling=true | Tee-Object build.log
+          $code = $LASTEXITCODE
+          $last = (Select-String -Path build.log -Pattern ' error |Warning\(s\)|Error\(s\)|succeeded|failed' | Select-Object -Last 8 | ForEach-Object Line) -join '%0A'
+          Write-Host "::notice title=Build::$last"
+          exit $code
+      - name: App check
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        timeout-minutes: 8
+        run: ./.github/trial/ui-check.ps1
+      - name: Test Core
+        if: ${{ !cancelled() }}
+        run: ./.github/trial/test.ps1 Tests.Core/Tests.Core.csproj
+      - name: Test Core.Windows
+        if: ${{ !cancelled() }}
+        run: ./.github/trial/test.ps1 Tests.Core.Windows/Tests.Core.Windows.csproj -r win-x64
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: ./.github/trial/test.ps1 Tests/Tests.csproj -r win-x64
+      - name: Upload results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: trial
+          path: |
+            trial-shots
+            *.log
