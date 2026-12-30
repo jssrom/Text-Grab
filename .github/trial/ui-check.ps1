@@ -1,5 +1,17 @@
 # Temporary trial of the text file associations setting. Not part of the change.
+param([string]$Bin = 'Text-Grab\bin', [switch]$OnlyOpen)
 $ErrorActionPreference = 'Stop'
+# The app's own automation profile: logs every window and exception, and allows registration on a throwaway machine.
+$tag = if ($OnlyOpen) { 'base' } else { 'change' }
+$profileDir = Join-Path $env:RUNNER_TEMP "tg-profile-$tag"
+New-Item -ItemType Directory -Force $profileDir | Out-Null
+$env:TEXT_GRAB_AUTOMATION_PROFILE = $profileDir
+$env:TEXT_GRAB_AUTOMATION_SYSTEM_INTEGRATION = '1'
+$env:TEXT_GRAB_AUTOMATION_DISPOSABLE_REGISTRATION = '1'
+$env:TEXT_GRAB_DISPOSABLE_VM = '1'
+function Show-Events {
+    Get-Content (Join-Path $profileDir 'diagnostics\events.jsonl') -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "EVENT $_" }
+}
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 $shots = Join-Path $env:GITHUB_WORKSPACE 'trial-shots'
 New-Item -ItemType Directory -Force $shots | Out-Null
@@ -20,7 +32,12 @@ function Shot([string]$name) {
         $g = [System.Drawing.Graphics]::FromImage($bmp)
         $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
         $bmp.Save((Join-Path $shots "$name.png"))
-        $g.Dispose(); $bmp.Dispose()
+        $small = [System.Drawing.Bitmap]::new($bmp, [int]($b.Width * 0.75), [int]($b.Height * 0.75))
+        $ms = [System.IO.MemoryStream]::new()
+        $small.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+        $text = [Convert]::ToBase64String($ms.ToArray())
+        for ($o = 0; $o -lt $text.Length; $o += 4000) { Write-Host "SHOT $name $($text.Substring($o, [Math]::Min(4000, $text.Length - $o)))" }
+        $g.Dispose(); $bmp.Dispose(); $small.Dispose()
     } catch { Write-Host "Screenshot $name failed: $($_.Exception.Message)" }
 }
 
@@ -60,20 +77,23 @@ function Find-ById($root, [string]$id, [int]$seconds = 60) {
     throw "Element $id not found"
 }
 
-$exe = Get-ChildItem Text-Grab\bin -Recurse -Filter Text-Grab.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$exe = Get-ChildItem $Bin -Recurse -Filter Text-Grab.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 Write-Host "App: $($exe.FullName)"
 $script:app = $null
 
 function Start-App {
     $script:app = Start-Process $exe.FullName -ArgumentList 'Settings' -PassThru -WorkingDirectory $exe.DirectoryName
     $cond = [System.Windows.Automation.PropertyCondition]::new($auto::ProcessIdProperty, $script:app.Id)
-    $deadline = (Get-Date).AddSeconds(90)
+    $deadline = (Get-Date).AddSeconds(45)
     while ((Get-Date) -lt $deadline) {
         if ($script:app.HasExited) { throw "App exited with code $($script:app.ExitCode)" }
         foreach ($w in $auto::RootElement.FindAll($scope::Children, $cond)) {
-            if ($w.Current.AutomationId -eq 'SettingsWindow') { Start-Sleep 2; return $w }
+            if ($w.Current.AutomationId -eq 'SettingsWindow' -or $w.Current.Name -eq 'Text Grab Settings') { Start-Sleep 2; return $w }
         }
         Start-Sleep -Milliseconds 500
+    }
+    foreach ($w in $auto::RootElement.FindAll($scope::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+        Write-Host "WINDOW pid=$($w.Current.ProcessId) id=$($w.Current.AutomationId) name=$($w.Current.Name)"
     }
     throw 'Settings window did not open'
 }
@@ -100,6 +120,13 @@ function Switch-Toggle($el) {
 
 $textId = 'Settings.General.TextOpenWithToggle'
 $imageId = 'Settings.General.OpenWithToggle'
+if ($OnlyOpen) {
+    try { $null = Start-App; Check 'unchanged code: settings window opens' $true } catch { Check 'unchanged code: settings window opens' $false $_.Exception.Message }
+    Shot 'base'; Show-Events; Stop-App
+    Write-Host "::notice title=Unchanged code::$($results -join '%0A')"
+    exit 0
+}
+
 try {
     Check 'clean machine has no text entries' ((Get-TextEntries).Count -eq 0)
 
@@ -144,7 +171,20 @@ try {
 } catch {
     Check 'script finished' $false $_.Exception.Message
     Shot 'error'
+    # Without the window, still check what startup registers with the setting on and off.
+    $n = (Get-TextEntries).Count
+    Check 'no window: startup registers when on' ($n -gt 50) "count=$n"
+    Stop-App
+    foreach ($p in $progIds) { Remove-Item "$classes\$p" -Recurse -ErrorAction SilentlyContinue }
+    $before = (Get-TextEntries).Count
+    $env:TEXT_GRAB_AUTOMATION_PROFILE = $profileDir = Join-Path $env:RUNNER_TEMP 'tg-profile-off'
+    New-Item -ItemType Directory -Force $profileDir | Out-Null
+    '{"RegisterTextFileAssociations": false}' | Set-Content (Join-Path $profileDir 'seed.json')
+    $script:app = Start-Process $exe.FullName -ArgumentList 'Settings' -PassThru -WorkingDirectory $exe.DirectoryName
+    Start-Sleep 20
+    Check 'no window: startup registers nothing when off' ((Get-TextEntries).Count -eq $before) "before=$before"
 } finally {
+    Show-Events
     Stop-App
 }
 

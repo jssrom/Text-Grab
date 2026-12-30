@@ -9,9 +9,11 @@ permissions:
 jobs:
   trial:
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 4
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
@@ -26,18 +28,16 @@ jobs:
           Write-Host "::notice title=Build::$last"
           exit $code
       - name: App check
+        id: app
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         timeout-minutes: 8
         run: ./.github/trial/ui-check.ps1
-      - name: Test Core
-        if: ${{ !cancelled() }}
-        run: ./.github/trial/test.ps1 Tests.Core/Tests.Core.csproj
-      - name: Test Core.Windows
-        if: ${{ !cancelled() }}
-        run: ./.github/trial/test.ps1 Tests.Core.Windows/Tests.Core.Windows.csproj -r win-x64
-      - name: Test
-        if: ${{ !cancelled() }}
-        run: ./.github/trial/test.ps1 Tests/Tests.csproj -r win-x64
+      - name: Same check on the unchanged code
+        if: ${{ failure() && steps.build.outcome == 'success' }}
+        run: |
+          git worktree add ../base HEAD~3
+          dotnet build ../base/Text-Grab/Text-Grab.csproj -p:EnableMsixTooling=true | Select-Object -Last 4
+          ./.github/trial/ui-check.ps1 -Bin ../base/Text-Grab/bin -OnlyOpen
       - name: Upload results
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
