@@ -13,12 +13,23 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          fetch-depth: 4
+          fetch-depth: 10
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
       - name: Restore
         run: dotnet restore Text-Grab/Text-Grab.csproj
+      - name: Windows App Runtime
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:USERPROFILE '.nuget\packages\microsoft.windowsappsdk.runtime\2.7.0\tools\MSIX\win10-x64'
+          foreach ($name in 'Microsoft.WindowsAppRuntime.2', 'Microsoft.WindowsAppRuntime.Main.2', 'Microsoft.WindowsAppRuntime.Singleton.2', 'Microsoft.WindowsAppRuntime.DDLM.2') {
+            Add-AppxPackage -Path (Join-Path $dir "$name.msix") -ForceUpdateFromAnyVersion
+          }
+          $found = @(Get-AppxPackage | Where-Object Name -Match 'WindowsAppRuntime|WinAppRuntime' | Where-Object Version -Like '2.7*' | ForEach-Object PackageFullName)
+          $found | ForEach-Object { Write-Host $_ }
+          if ($found.Count -lt 4) { throw "Only $($found.Count) runtime packages installed" }
       - name: Build
         id: build
         run: |
@@ -35,7 +46,7 @@ jobs:
       - name: Same check on the unchanged code
         if: ${{ failure() && steps.build.outcome == 'success' }}
         run: |
-          git worktree add ../base HEAD~3
+          git worktree add ../base d7786d4de258a952ef0679987d8095c43fc897d8
           dotnet build ../base/Text-Grab/Text-Grab.csproj -p:EnableMsixTooling=true | Select-Object -Last 4
           ./.github/trial/ui-check.ps1 -Bin ../base/Text-Grab/bin -OnlyOpen
       - name: Upload results
